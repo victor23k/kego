@@ -7,9 +7,9 @@ import "sync"
 
 // Dir represents the position of a Record in the LogFile.
 type Dir struct {
-	fileId       uint32 // not sure what type it should be
+	// fileId       uint32 // not sure what type it should be
 	recordSize   uint32 // a record must be < 4GiB
-	recordOffset uint32
+	recordOffset int64
 	timestamp    int64
 }
 
