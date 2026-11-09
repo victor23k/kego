@@ -1,13 +1,17 @@
 package kego
 
-import "sync"
+import (
+	"fmt"
+	"os"
+	"sync"
+)
 
 // concurrent map where
 // 	key -> (fileId, recordSize, recordOffset, timestamp)
 
 // Dir represents the position of a Record in the LogFile.
 type Dir struct {
-	// fileId       uint32 // not sure what type it should be
+	fileId       string // let's use the filename for now
 	recordSize   uint32 // a record must be < 4GiB
 	recordOffset int64
 	timestamp    int64
@@ -24,15 +28,16 @@ func NewKeydir() *Keydir {
 	}
 }
 
-func (keydir *Keydir) Read(key string) (Dir, bool) {
+func (keydir *Keydir) Read(key []byte) (Dir, bool) {
 	keydir.lock.RLock()
 	defer keydir.lock.RUnlock()
-	dir, ok := keydir.data[key]
+	dir, ok := keydir.data[string(key)]
+	fmt.Fprintf(os.Stdout, "\tdir: %+v\n", dir)
 	return dir, ok
 }
 
-func (keydir *Keydir) Write(key string, dir Dir) {
+func (keydir *Keydir) Write(key []byte, dir Dir) {
 	keydir.lock.Lock()
 	defer keydir.lock.Unlock()
-	keydir.data[key] = dir
+	keydir.data[string(key)] = dir
 }
