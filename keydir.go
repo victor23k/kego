@@ -1,8 +1,7 @@
 package kego
 
 import (
-	"fmt"
-	"os"
+	"io"
 	"sync"
 )
 
@@ -28,16 +27,33 @@ func NewKeydir() *Keydir {
 	}
 }
 
-func (keydir *Keydir) Read(key []byte) (Dir, bool) {
+func (keydir *Keydir) Get(key []byte) (Dir, bool) {
 	keydir.lock.RLock()
 	defer keydir.lock.RUnlock()
 	dir, ok := keydir.data[string(key)]
-	fmt.Fprintf(os.Stdout, "\tdir: %+v\n", dir)
 	return dir, ok
 }
 
-func (keydir *Keydir) Write(key []byte, dir Dir) {
+func (keydir *Keydir) Set(key []byte, dir Dir) {
 	keydir.lock.Lock()
 	defer keydir.lock.Unlock()
 	keydir.data[string(key)] = dir
+}
+
+func RecoverKeydir(r *LogFileReader) (*Keydir, error) {
+	keydir := NewKeydir()
+
+	for {
+		dir := &Dir{}
+		_, key, err := r.Read(dir)
+		defer r.Close()
+		if err == io.EOF {
+			return keydir, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+
+		keydir.Set(key, *dir)
+	}
 }

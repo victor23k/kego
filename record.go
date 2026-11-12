@@ -8,6 +8,14 @@ import (
 	"time"
 )
 
+const (
+	crcLen       = 4
+	timestampLen = 8
+	keyLenLen    = 4
+	valLenLen    = 4
+	headerLen    = crcLen + timestampLen + keyLenLen + valLenLen
+)
+
 // Record represents a key-value pair. Its on-disk layout is:
 //
 //	[crc32:4B][timestamp:8B][key_len:4B][val_len:4B][key:NB][val:MB]
@@ -26,7 +34,7 @@ func NewRecord(key []byte, val []byte) *Record {
 // MarshalBinary implements the [encoding.BinaryMarshaler] interface
 func (rec *Record) MarshalBinary() ([]byte, error) {
 	var err error
-	rec_len := 4 + 8 + 4 + 4 + len(rec.key) + len(rec.val)
+	rec_len := crcLen + timestampLen + keyLenLen + valLenLen + len(rec.key) + len(rec.val)
 	buf := make([]byte, 0, rec_len)
 	buf = append(buf, 0, 0, 0, 0)
 
@@ -42,13 +50,13 @@ func (rec *Record) MarshalBinary() ([]byte, error) {
 	buf = append(buf, rec.key...)
 	buf = append(buf, rec.val...)
 
-	checksum := crc32.ChecksumIEEE(buf[4:])
-	binary.LittleEndian.PutUint32(buf[0:4], checksum)
+	checksum := crc32.ChecksumIEEE(buf[crcLen:])
+	binary.LittleEndian.PutUint32(buf[0:crcLen], checksum)
 
 	return buf, nil
 }
 
-// UnmarshalBinary implements the [encoding.BinaryMarshaler] interface
+// UnmarshalBinary implements the [encoding.BinaryUnmarshaler] interface
 func (rec *Record) UnmarshalBinary(data []byte) error {
 	var err error
 	var keyLen, valLen uint32
@@ -63,9 +71,9 @@ func (rec *Record) UnmarshalBinary(data []byte) error {
 	keyLen = binary.LittleEndian.Uint32(data[12:16])
 	valLen = binary.LittleEndian.Uint32(data[16:20])
 
-	_, err = binary.Decode(data[4:12], binary.LittleEndian, &rec.timestamp)
+	rec.timestamp, err = GetTimestamp(data[:headerLen])
 	if err != nil {
-		return errors.New(fmt.Sprintf("cannot read timestamp, %v", err))
+		return err
 	}
 
 	rec.key = make([]byte, keyLen)
@@ -74,4 +82,27 @@ func (rec *Record) UnmarshalBinary(data []byte) error {
 	copy(rec.val, data[20+keyLen:])
 
 	return nil
+}
+
+// TODO: len(header) == headerLen orelse return err
+func GetRecordSize(header []byte) uint32 {
+	keyLen := binary.LittleEndian.Uint32(header[12:16])
+	valLen := binary.LittleEndian.Uint32(header[16:20])
+
+	return uint32(headerLen) + keyLen + valLen
+}
+
+func GetKeySize(header []byte) uint32 {
+	return binary.LittleEndian.Uint32(header[12:16])
+}
+
+func GetTimestamp(header []byte) (int64, error) {
+	var timestamp int64
+
+	_, err := binary.Decode(header[4:12], binary.LittleEndian, &timestamp)
+	if err != nil {
+		return 0, errors.New(fmt.Sprintf("cannot read timestamp, %v", err))
+	}
+
+	return timestamp, nil
 }
