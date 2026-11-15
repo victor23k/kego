@@ -3,15 +3,21 @@ package kego
 import (
 	"fmt"
 	"os"
+	"sync/atomic"
 )
 
 type Kego struct {
-	dataFile *LogFile
-	indexMem *Keydir
+	nextFileId atomic.Uint64
+
+	logManager *LogFileManager
+
+	reader *LogReader
+
+	index *Keydir
 }
 
 func (k *Kego) Close() error {
-	return k.dataFile.Close()
+	return k.logManager.Close()
 }
 
 func NewKego(dirName string) *Kego {
@@ -21,37 +27,34 @@ func NewKego(dirName string) *Kego {
 		os.Exit(1)
 	}
 
-	var keydir *Keydir
+	k := &Kego{}
 
-	logReader, err := NewLogFileReader(dirName)
-	if err == nil {
-		keydir, err = RecoverKeydir(logReader)
-		if err != nil {
-			keydir = NewKeydir()
-		}
-	} else {
-		keydir = NewKeydir()
-	}
+	logReader, err := NewLogReader(dirName)
+	activeFileId := logReader.MaxFileId()
 
-	logFile, err := NewWriteFile(dirName)
+	keydir, err := RecoverKeydir(logReader)
 	if err != nil {
-		fmt.Fprint(os.Stderr, "Could not create storage log file.")
+		fmt.Fprint(os.Stderr, "could not recover.")
 		os.Exit(1)
 	}
 
-	return &Kego{
-		dataFile: logFile,
-		indexMem: keydir,
-	}
+	k.nextFileId.Store(activeFileId)
+	k.reader = logReader
+	k.logManager = NewLogFileManager(dirName, k.reader, func() uint64 {
+		return k.nextFileId.Add(1)
+	})
+	k.index = keydir
+
+	return k
 }
 
-func (kv *Kego) Get(key []byte) ([]byte, error) {
-	dir, ok := kv.indexMem.Get(key)
+func (k *Kego) Get(key []byte) ([]byte, error) {
+	dir, ok := k.index.Get(key)
 	if !ok {
 		return nil, nil
 	}
 
-	record, err := kv.dataFile.Fetch(dir)
+	record, err := k.reader.Fetch(&dir)
 	if err != nil {
 		return nil, fmt.Errorf("error retrieving key: %w", err)
 	}
@@ -59,14 +62,14 @@ func (kv *Kego) Get(key []byte) ([]byte, error) {
 	return record.val, nil
 }
 
-func (kv *Kego) Set(key []byte, val []byte) error {
+func (k *Kego) Set(key []byte, val []byte) error {
 	record := NewRecord(key, val)
-	dir, err := kv.dataFile.Append(*record)
+	dir, err := k.logManager.Append(*record)
 	if err != nil {
 		return fmt.Errorf("error retrieving key: %w", err)
 	}
 
-	kv.indexMem.Set(key, *dir)
+	k.index.Set(key, *dir)
 
 	return nil
 }
