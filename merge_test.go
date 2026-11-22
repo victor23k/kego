@@ -162,6 +162,7 @@ func Test_compact(t *testing.T) {
 	}
 
 	result := compact(segment)
+	sort(result)
 
 	if !reflect.DeepEqual(result, expected) {
 		t.Error("compacted segments do not match", result, expected)

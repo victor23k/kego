@@ -1,6 +1,7 @@
 package kego
 
 import (
+	"io"
 	"sync"
 )
 
@@ -86,12 +87,21 @@ func (keydir *Keydir) Set(key []byte, dir Dir) {
 	keydir.data[string(key)] = dir
 }
 
-func RecoverKeydir(reader *LogReader) (*Keydir, error) {
-	keydir := NewKeydir(0)
+func RecoverIndex(reader *LogReader) (*Index, error) {
+	keydirs := make([]*Keydir, len(reader.files))
+	n := 0
+	for fileId, log := range reader.files {
+		keydir := NewKeydir(fileId)
+		err := log.Scan(func(key []byte, dir *Dir) {
+			keydir.Set(key, *dir)
+		})
+		if err != io.EOF && err != nil {
+			return nil, err
+		}
 
-	err := reader.Scan(func(key []byte, dir *Dir) {
-		keydir.Set(key, *dir)
-	})
+		keydirs[n] = keydir
+		n++
+	}
 
-	return keydir, err
+	return &Index{keydirs: keydirs}, nil
 }

@@ -13,7 +13,7 @@ type Kego struct {
 
 	reader *LogReader
 
-	index *Keydir
+	index *Index
 }
 
 func (k *Kego) Close() error {
@@ -31,19 +31,24 @@ func NewKego(dirName string) *Kego {
 
 	logReader, err := NewLogReader(dirName)
 	activeFileId := logReader.MaxFileId()
-
-	keydir, err := RecoverKeydir(logReader)
+	logManager, err := NewLogFileManager(dirName, logReader, func() uint64 {
+		return k.nextFileId.Add(1)
+	})
 	if err != nil {
-		fmt.Fprint(os.Stderr, "could not recover.")
+		fmt.Fprint(os.Stderr, "could not create log manager.")
+		os.Exit(1)
+	}
+
+	index, err := RecoverIndex(logReader)
+	if err != nil {
+		fmt.Println(err)
 		os.Exit(1)
 	}
 
 	k.nextFileId.Store(activeFileId)
+	k.logManager = logManager
 	k.reader = logReader
-	k.logManager = NewLogFileManager(dirName, k.reader, func() uint64 {
-		return k.nextFileId.Add(1)
-	})
-	k.index = keydir
+	k.index = index
 
 	return k
 }
@@ -66,7 +71,7 @@ func (k *Kego) Set(key []byte, val []byte) error {
 	record := NewRecord(key, val)
 	dir, err := k.logManager.Append(*record)
 	if err != nil {
-		return fmt.Errorf("error retrieving key: %w", err)
+		return fmt.Errorf("error writing key: %w", err)
 	}
 
 	k.index.Set(key, *dir)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
+	"os"
 	"time"
 )
 
@@ -65,6 +66,8 @@ func (rec *Record) UnmarshalBinary(data []byte) error {
 	computedChecksum := crc32.ChecksumIEEE(data[4:])
 
 	if storedChecksum != computedChecksum {
+		fmt.Fprintf(os.Stdout, "%v\n", storedChecksum)
+		fmt.Fprintf(os.Stdout, "%v\n", computedChecksum)
 		return errors.New(fmt.Sprintf("corrupted data record"))
 	}
 

@@ -23,12 +23,37 @@ type LogFileManager struct {
 	r *LogReader
 }
 
-func NewLogFileManager(directory string, reader *LogReader, idGen func() uint64) *LogFileManager {
+func NewLogFileManager(directory string, reader *LogReader, idGen func() uint64) (*LogFileManager, error) {
+	var activeFile *LogFile
+	var err error
+
+	if len(reader.files) > 0 {
+		fileId := reader.MaxFileId()
+		writeFile, err := openLogFile(fileId, os.O_RDWR|os.O_APPEND|os.O_CREATE, directory)
+		if err != nil {
+			return nil, err
+		}
+		activeFile = &LogFile{file: writeFile, fileId: fileId, writeOffset: 0}
+	} else {
+		activeFile, err = NewWriteFile(idGen(), directory)
+		if err != nil {
+			return nil, err
+		}
+
+		file, err := openLogFile(activeFile.fileId, os.O_RDONLY, directory)
+		if err != nil {
+			return nil, err
+		}
+		readFile := &LogFile{file: file, fileId: activeFile.fileId, writeOffset: 0}
+		reader.files[activeFile.fileId] = readFile
+	}
+
 	return &LogFileManager{
 		nextFileId: idGen,
 		directory:  directory,
 		r:          reader,
-	}
+		activeFile: activeFile,
+	}, nil
 }
 
 // LogFile represents the disk storage structure.
@@ -51,9 +76,8 @@ func (logManager *LogFileManager) Close() error {
 	return logManager.r.Close()
 }
 
-func (m *LogFileManager) NewWriteFile() (*LogFile, error) {
-	fileId := m.nextFileId()
-	file, err := openLogFile(fileId, os.O_RDWR|os.O_APPEND|os.O_CREATE, m.directory)
+func NewWriteFile(fileId uint64, directory string) (*LogFile, error) {
+	file, err := openLogFile(fileId, os.O_RDWR|os.O_APPEND|os.O_CREATE, directory)
 	if err != nil {
 		return nil, err
 	}
@@ -101,7 +125,7 @@ func (m *LogFileManager) Append(rec Record) (*Dir, error) {
 func (m *LogFileManager) RotateWriteFile() error {
 	// TODO: we should acquire a lock here
 	oldFile := m.activeFile
-	newActiveFile, err := m.NewWriteFile()
+	newActiveFile, err := NewWriteFile(m.nextFileId(), m.directory)
 	if err != nil {
 		return err
 	}
@@ -138,19 +162,19 @@ func (log *LogFile) Append(rec []byte) (*Dir, error) {
 		return nil, err
 	}
 
+	currentOffset := log.writeOffset
 	log.writeOffset += int64(len(rec))
 
 	return &Dir{
 		fileId:       log.fileId,
 		recordSize:   uint32(len(rec)),
-		recordOffset: log.writeOffset,
+		recordOffset: currentOffset,
 		timestamp:    time.Now().UnixMilli(),
 	}, nil
 }
 
 // Fetch gets the record from the LogFile at Dir.
-func (log *LogFile) Fetch(dir *Dir) (*Record, error) {
-	var err error
+func (log *LogFile) Fetch(dir *Dir) (_ *Record, err error) {
 	defer func() {
 		if err != nil {
 			err = fmt.Errorf("reading from data file: %w", err)
@@ -191,13 +215,7 @@ func (l *LogFile) Seek(offset int64, whence int) (int64, error) {
 }
 
 type LogReader struct {
-	files map[uint64]*LogFile
-
-	scanner struct {
-		currentOffset  int64
-		currentLogFile *LogFile
-	}
-
+	files     map[uint64]*LogFile
 	directory string
 }
 
@@ -232,6 +250,7 @@ func NewLogReader(dirname string) (*LogReader, error) {
 	}
 
 	return &LogReader{
+		files:     logfiles,
 		directory: dirname,
 	}, nil
 }
@@ -256,21 +275,16 @@ func (r LogReader) Fetch(dir *Dir) (*Record, error) {
 	return dataFile.Fetch(dir)
 }
 
-// Scan goes through all read files and executes an updater function
+// Scan goes through all records in file and executes an updater function
 // for each record.
-func (r *LogReader) Scan(updater func([]byte, *Dir)) error {
-	sortedFileIds := slices.Sorted(maps.Keys(r.files))
+func (log *LogFile) Scan(updater func([]byte, *Dir)) error {
 	headerBuf := make([]byte, headerLen)
+	offset := 0
 
-	for _, fileId := range sortedFileIds {
-		logFile := r.files[fileId]
-
-		_, err := logFile.Read(headerBuf)
-		if err == io.EOF {
-			continue
-		}
+	for {
+		_, err := log.Read(headerBuf)
 		if err != nil {
-			return err
+			return err // we will eventually reach EOF and return here
 		}
 
 		recordSize := GetRecordSize(headerBuf)
@@ -281,24 +295,24 @@ func (r *LogReader) Scan(updater func([]byte, *Dir)) error {
 		}
 
 		keyBuf := make([]byte, int(keyLen))
-		_, err = logFile.Read(keyBuf)
+		_, err = log.Read(keyBuf)
 		if err != nil {
 			return err
 		}
 
-		offset := r.scanner.currentOffset
-		r.scanner.currentOffset += int64(recordSize)
+		recordOffset := offset
+		offset += int(recordSize)
 
 		// jump seek pos to the next record
-		_, err = logFile.Seek(r.scanner.currentOffset, io.SeekStart)
+		_, err = log.Seek(int64(offset), io.SeekStart)
 		if err != nil {
 			return err
 		}
 
 		updater(keyBuf, &Dir{
-			fileId:       fileId,
+			fileId:       log.fileId,
 			recordSize:   recordSize,
-			recordOffset: offset,
+			recordOffset: int64(recordOffset),
 			timestamp:    timestamp,
 		})
 	}
@@ -307,6 +321,10 @@ func (r *LogReader) Scan(updater func([]byte, *Dir)) error {
 }
 
 func (r *LogReader) MaxFileId() uint64 {
+	if len(r.files) == 0 {
+		return 0
+	}
+
 	fileIds := slices.Sorted(maps.Keys(r.files))
 	return fileIds[len(fileIds)-1]
 }
