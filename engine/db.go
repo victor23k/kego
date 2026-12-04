@@ -1,4 +1,4 @@
-package kego
+package engine
 
 import (
 	"fmt"
@@ -6,7 +6,7 @@ import (
 	"sync/atomic"
 )
 
-type Kego struct {
+type DB struct {
 	nextFileId atomic.Uint64
 
 	logManager *LogFileManager
@@ -16,18 +16,18 @@ type Kego struct {
 	index *Index
 }
 
-func (k *Kego) Close() error {
+func (k *DB) Close() error {
 	return k.logManager.Close()
 }
 
-func NewKego(dirName string) *Kego {
+func NewDB(dirName string) *DB {
 	err := os.Mkdir(dirName, 0750)
 	if err != nil && !os.IsExist(err) {
 		fmt.Fprint(os.Stderr, "Could not create storage log dir.")
 		os.Exit(1)
 	}
 
-	k := &Kego{}
+	k := &DB{}
 
 	logReader, err := NewLogReader(dirName)
 	activeFileId := logReader.MaxFileId()
@@ -53,7 +53,7 @@ func NewKego(dirName string) *Kego {
 	return k
 }
 
-func (k *Kego) Get(key []byte) ([]byte, error) {
+func (k *DB) Get(key []byte) ([]byte, error) {
 	dir, ok := k.index.Get(key)
 	if !ok {
 		return nil, nil
@@ -67,7 +67,7 @@ func (k *Kego) Get(key []byte) ([]byte, error) {
 	return record.val, nil
 }
 
-func (k *Kego) Set(key []byte, val []byte) error {
+func (k *DB) Set(key []byte, val []byte) error {
 	record := NewRecord(key, val)
 	dir, err := k.logManager.Append(*record)
 	if err != nil {

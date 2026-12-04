@@ -1,11 +1,10 @@
-package kego
+package engine
 
 import (
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"hash/crc32"
-	"os"
 	"time"
 )
 
@@ -62,13 +61,11 @@ func (rec *Record) UnmarshalBinary(data []byte) error {
 	var err error
 	var keyLen, valLen uint32
 
-	storedChecksum := binary.LittleEndian.Uint32(data[0:4])
-	computedChecksum := crc32.ChecksumIEEE(data[4:])
+	storedChecksum := binary.LittleEndian.Uint32(data[0:crcLen])
+	computedChecksum := crc32.ChecksumIEEE(data[crcLen:])
 
 	if storedChecksum != computedChecksum {
-		fmt.Fprintf(os.Stdout, "%v\n", storedChecksum)
-		fmt.Fprintf(os.Stdout, "%v\n", computedChecksum)
-		return errors.New(fmt.Sprintf("corrupted data record"))
+		return errors.New(fmt.Sprintf("corrupted data record. computed (%x), stored (%x)", computedChecksum, storedChecksum))
 	}
 
 	keyLen = binary.LittleEndian.Uint32(data[12:16])

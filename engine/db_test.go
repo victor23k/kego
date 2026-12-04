@@ -1,4 +1,4 @@
-package kego
+package engine
 
 import (
 	"os"
@@ -57,6 +57,6 @@ func TestRecover(t *testing.T) {
 	}
 }
 
-func initDB(t *testing.T) *Kego {
-	return NewKego(dirName)
+func initDB(t *testing.T) *DB {
+	return NewDB(dirName)
 }
