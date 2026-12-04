@@ -4,17 +4,27 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"maps"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
-const maxFileSizeInBytes = 1 * 1000 * 1000 * 1000 // 1GB
+const compactionPrefix = "comp_"
+const maxFileSizeInBytes = 1 * 1000 * 1 // 1KB
 const maxOldFilesBeforeCompaction = 3
+
+// LogFile represents the disk storage structure.
+type LogFile struct {
+	file        *os.File
+	fileId      uint64
+	writeOffset int64
+}
 
 // LogFileManager assumes that all files in the directory are kego data files.
 type LogFileManager struct {
@@ -22,10 +32,22 @@ type LogFileManager struct {
 	directory  string
 	activeFile *LogFile
 
+	writeFileLock        sync.RWMutex
+	rotationInProgress   atomic.Bool
+	compactionInProgress atomic.Bool
+
+	compactionDone chan bool
+
 	r *LogReader
+	c *CompactionManager
 }
 
-func NewLogFileManager(directory string, reader *LogReader, idGen func() uint64) (*LogFileManager, error) {
+func NewLogFileManager(
+	directory string,
+	reader *LogReader,
+	idGen func() uint64,
+	compactionManager *CompactionManager,
+) (*LogFileManager, error) {
 	var activeFile *LogFile
 	var err error
 
@@ -41,7 +63,7 @@ func NewLogFileManager(directory string, reader *LogReader, idGen func() uint64)
 		}
 		writeOffset := stat.Size()
 		activeFile = &LogFile{file, fileId, writeOffset}
-		log.Printf("Opened active file with id (%v), name (%v) and offset (%v)\n", fileId, stat.Name(), activeFile.writeOffset)
+		slog.Debug("Opened active file", "id", fileId, "name", stat.Name(), "offset", activeFile.writeOffset)
 	} else {
 		activeFile, err = NewWriteFile(idGen(), directory)
 		if err != nil {
@@ -52,24 +74,37 @@ func NewLogFileManager(directory string, reader *LogReader, idGen func() uint64)
 		if err != nil {
 			return nil, err
 		}
-		log.Printf("Created active file with id (%v) and offset (%v)\n", activeFile.fileId, activeFile.writeOffset)
+		slog.Debug("Created active file", "id", activeFile.fileId,
+			"offset", activeFile.writeOffset)
 		readFile := &LogFile{file: file, fileId: activeFile.fileId, writeOffset: 0}
 		reader.files[activeFile.fileId] = readFile
 	}
 
-	return &LogFileManager{
+	manager := &LogFileManager{
 		nextFileId: idGen,
 		directory:  directory,
-		r:          reader,
 		activeFile: activeFile,
-	}, nil
+		r:          reader,
+		c:          compactionManager,
+	}
+
+	manager.rotationInProgress.Store(false)
+	manager.compactionInProgress.Store(false)
+	manager.compactionDone = make(chan bool)
+
+	go func() {
+		for {
+			_ = <-manager.compactionDone
+			manager.compactionInProgress.Store(false)
+		}
+	}()
+
+	return manager, nil
 }
 
-// LogFile represents the disk storage structure.
-type LogFile struct {
-	file        *os.File
-	fileId      uint64
-	writeOffset int64
+func (m *LogFileManager) CompactionFinished() {
+	slog.Info("compaction finished!")
+	m.compactionDone <- true
 }
 
 func (logfile *LogFile) Close() error {
@@ -98,8 +133,11 @@ func NewWriteFile(fileId uint64, directory string) (*LogFile, error) {
 	}, nil
 }
 
-func openLogFile(fileId uint64, flag int, dirname string) (*os.File, error) {
+func openPrefixedLogFile(prefix string, fileId uint64, flag int, dirname string) (*os.File, error) {
 	filename := fmt.Sprintf("%v.data", fileId)
+	if prefix != "" {
+		filename = prefix + filename
+	}
 	file, err := os.OpenFile(dirname+"/"+filename, flag, 0o664)
 	if err != nil {
 		err = fmt.Errorf("Could not open storage logfile file. %v", err)
@@ -107,6 +145,10 @@ func openLogFile(fileId uint64, flag int, dirname string) (*os.File, error) {
 	}
 
 	return file, nil
+}
+
+func openLogFile(fileId uint64, flag int, dirname string) (*os.File, error) {
+	return openPrefixedLogFile("", fileId, flag, dirname)
 }
 
 // Append writes key and the data record sequentially to the LogFile.
@@ -123,16 +165,31 @@ func (m *LogFileManager) Append(rec Record) (*Dir, error) {
 		return nil, err
 	}
 
-	recordSize := uint32(len(binaryRec))
-	if int64(recordSize)+m.activeFile.writeOffset > maxFileSizeInBytes {
-		m.RotateWriteFile()
-	}
+	m.writeFileLock.RLock()
+	dir, err := m.activeFile.Append(binaryRec)
+	m.writeFileLock.RUnlock()
 
-	return m.activeFile.Append(binaryRec)
+	return dir, err
 }
 
-func (m *LogFileManager) RotateWriteFile() error {
-	// TODO: we should acquire a lock here
+func (m *LogFileManager) Rotate() bool {
+	m.writeFileLock.Lock()
+	defer m.writeFileLock.Unlock()
+
+	if m.activeFile.writeOffset < maxFileSizeInBytes {
+		return false
+	}
+
+	if m.rotationInProgress.CompareAndSwap(false, true) {
+		slog.Info("Rotating write file", "fileId", m.activeFile.fileId)
+		m.rotateWriteFile()
+		m.rotationInProgress.CompareAndSwap(true, false)
+	}
+
+	return true
+}
+
+func (m *LogFileManager) rotateWriteFile() error {
 	oldFile := m.activeFile
 	newActiveFile, err := NewWriteFile(m.nextFileId(), m.directory)
 	if err != nil {
@@ -140,7 +197,6 @@ func (m *LogFileManager) RotateWriteFile() error {
 	}
 
 	m.activeFile = newActiveFile
-	// TODO: release lock here
 
 	oldFile.Close()
 	readFile, err := openLogFile(oldFile.fileId, os.O_RDONLY, m.directory)
@@ -155,9 +211,57 @@ func (m *LogFileManager) RotateWriteFile() error {
 
 	m.r.files[oldFile.fileId] = oldFile
 	if m.r.Len() > maxOldFilesBeforeCompaction {
-		// queue compaction task
+		if m.compactionInProgress.CompareAndSwap(false, true) {
+			err = m.RunCompaction()
+			return err
+		}
 	}
+
 	return nil
+}
+
+func (m *LogFileManager) RunCompaction() error {
+	var maxFileId uint64
+	maxFileId = 0
+	for _, logfile := range m.r.files {
+		if logfile.fileId > maxFileId {
+			maxFileId = logfile.fileId
+		}
+	}
+	// create new read file with max file id from compacted ones
+	compactionFile, err := openPrefixedLogFile(
+		compactionPrefix,
+		maxFileId,
+		os.O_APPEND|os.O_CREATE|os.O_RDWR,
+		m.directory)
+
+	if err != nil {
+		return fmt.Errorf("creating compaction file: %w", err)
+	}
+
+	compactionLogFile := LogFile{
+		file:        compactionFile,
+		fileId:      maxFileId,
+		writeOffset: 0,
+	}
+
+	oldFiles := slices.Collect(maps.Values(m.r.files))
+	fileIds := make([]uint64, len(oldFiles))
+	for i, oldFile := range oldFiles {
+		fileIds[i] = oldFile.fileId
+	}
+	fmt.Fprintf(os.Stdout, "compacting files %v\n", fileIds)
+	m.c.ScheduleCompaction(&compactionLogFile, oldFiles)
+
+	return nil
+}
+
+func (logfile *LogFile) Name() string {
+	return strconv.Itoa(int(logfile.fileId)) + ".data"
+}
+
+func (logfile *LogFile) CompactionName() string {
+	return compactionPrefix + logfile.Name()
 }
 
 // Append writes key and the data record sequentially to the LogFile.
@@ -246,13 +350,13 @@ func NewLogReader(dirname string) (*LogReader, error) {
 
 		fileId, err := parseFileId(f.Name())
 		if err != nil {
-			log.Printf("error parsing file id: %v", err)
+			slog.Error("error parsing file id:", "err", err.Error())
 			continue
 		}
 
 		readFile, err := openLogFile(fileId, os.O_RDONLY, dirname)
 		if err != nil {
-			log.Printf("error opening file: %v", err)
+			slog.Error("error opening file:", "err", err.Error())
 			continue
 		}
 

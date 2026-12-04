@@ -22,7 +22,11 @@ func ParseMessage(r io.Reader) (interface{}, error) {
 
 func parseData(sc *bufio.Scanner) (interface{}, error) {
 	if !sc.Scan() {
-		return nil, errors.New("Connection closed")
+		if sc.Err() == nil {
+			return nil, io.EOF
+		} else {
+			return nil, sc.Err()
+		}
 	}
 
 	buf := sc.Bytes()
@@ -38,7 +42,8 @@ func parseData(sc *bufio.Scanner) (interface{}, error) {
 	case '$':
 		return parseString(sc)
 	default:
-		return nil, errors.New("Unrecognized type")
+		return nil, errors.New(
+			fmt.Sprintf("Unrecognized type %v, for message %v", string(buf[0]), string(buf)))
 	}
 }
 

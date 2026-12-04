@@ -2,7 +2,9 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"log"
+	"log/slog"
 	"net"
 	"victor23k/kego/engine"
 )
@@ -20,7 +22,7 @@ func main() {
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
-			log.Println("Error accepting conn:", err)
+			slog.Error("Error accepting conn:", err)
 			continue
 		}
 
@@ -33,12 +35,16 @@ func handleConnection(conn net.Conn, db *engine.DB) {
 
 	for {
 		message, err := ParseMessage(conn)
+		if err == io.EOF {
+			slog.Debug("connection closed")
+			break
+		}
 		if err != nil {
-			log.Println("Parse error:", err)
+			slog.Error("Parse error", "err", err)
 			return
 		}
 
-		log.Printf("received: %v\n", message)
+		slog.Debug("received: ", message)
 
 		msg := message.([]interface{})
 		var response string
@@ -61,7 +67,7 @@ func handleConnection(conn net.Conn, db *engine.DB) {
 			val := msg[2].(string)
 			err = db.Set([]byte(key), []byte(val))
 			if err != nil {
-				log.Println("SET error:", err)
+				slog.Error("SET error:", "err", err)
 				response = "-Error performing set\r\n"
 			} else {
 				response = "+OK\r\n"
@@ -69,9 +75,8 @@ func handleConnection(conn net.Conn, db *engine.DB) {
 		case "GET":
 			key := msg[1].(string)
 			val, err := db.Get([]byte(key))
-			log.Printf("value: %v\n", string(val))
 			if err != nil {
-				log.Println("GET error:", err)
+				slog.Error("GET error:", "err", err)
 				response = "-Error performing get\r\n"
 			} else {
 				response = fmt.Sprintf("$%v\r\n%v\r\n", len(val), string(val))
@@ -82,7 +87,7 @@ func handleConnection(conn net.Conn, db *engine.DB) {
 
 		_, err = conn.Write([]byte(response))
 		if err != nil {
-			log.Println("Write error:", err)
+			slog.Error("Write error:", err)
 		}
 	}
 }

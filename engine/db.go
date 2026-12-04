@@ -2,7 +2,10 @@ package engine
 
 import (
 	"fmt"
+	"log/slog"
 	"os"
+	"slices"
+	"sync"
 	"sync/atomic"
 )
 
@@ -14,10 +17,16 @@ type DB struct {
 	reader *LogReader
 
 	index *Index
+
+	// compaction is the writer and Get/Set operations are readers.
+	logLock sync.RWMutex
+
+	completedCompactions chan CompletedCompaction
+	compactManager       *CompactionManager
 }
 
-func (k *DB) Close() error {
-	return k.logManager.Close()
+func (db *DB) Close() error {
+	return db.logManager.Close()
 }
 
 func NewDB(dirName string) *DB {
@@ -27,13 +36,17 @@ func NewDB(dirName string) *DB {
 		os.Exit(1)
 	}
 
-	k := &DB{}
+	db := &DB{}
 
 	logReader, err := NewLogReader(dirName)
 	activeFileId := logReader.MaxFileId()
+
+	completedCompactions := make(chan CompletedCompaction)
+	compactManager := NewCompactionManager(completedCompactions)
+
 	logManager, err := NewLogFileManager(dirName, logReader, func() uint64 {
-		return k.nextFileId.Add(1)
-	})
+		return db.nextFileId.Add(1)
+	}, compactManager)
 	if err != nil {
 		fmt.Fprint(os.Stderr, "could not create log manager.")
 		os.Exit(1)
@@ -45,21 +58,33 @@ func NewDB(dirName string) *DB {
 		os.Exit(1)
 	}
 
-	k.nextFileId.Store(activeFileId)
-	k.logManager = logManager
-	k.reader = logReader
-	k.index = index
+	db.nextFileId.Store(activeFileId)
+	db.logManager = logManager
+	db.reader = logReader
+	db.index = index
+	db.completedCompactions = completedCompactions
+	db.compactManager = compactManager
 
-	return k
+	go func() {
+		slog.Info("starting compaction watcher")
+		for c := range db.completedCompactions {
+			slog.Info("compaction completed")
+			db.ProcessCompaction(c.oldFileIds, c.newKeydir, c.newFile)
+		}
+	}()
+
+	return db
 }
 
-func (k *DB) Get(key []byte) ([]byte, error) {
-	dir, ok := k.index.Get(key)
+func (db *DB) Get(key []byte) ([]byte, error) {
+	db.logLock.RLock()
+	defer db.logLock.RUnlock()
+	dir, ok := db.index.Get(key)
 	if !ok {
 		return nil, nil
 	}
 
-	record, err := k.reader.Fetch(&dir)
+	record, err := db.reader.Fetch(&dir)
 	if err != nil {
 		return nil, fmt.Errorf("error retrieving key: %w", err)
 	}
@@ -67,14 +92,76 @@ func (k *DB) Get(key []byte) ([]byte, error) {
 	return record.val, nil
 }
 
-func (k *DB) Set(key []byte, val []byte) error {
+func (db *DB) Set(key []byte, val []byte) error {
+	db.logLock.RLock()
+	defer db.logLock.RUnlock()
+
 	record := NewRecord(key, val)
-	dir, err := k.logManager.Append(*record)
+	dir, err := db.logManager.Append(*record)
 	if err != nil {
 		return fmt.Errorf("error writing key: %w", err)
 	}
 
-	k.index.Set(key, *dir)
+	db.index.Set(key, *dir)
+
+	if db.logManager.Rotate() {
+		newKeydir := NewKeydir(db.nextFileId.Load())
+		db.index.NewWriteKeydir(newKeydir)
+	}
 
 	return nil
+}
+
+func (db *DB) ProcessCompaction(oldFileIds []uint64, newKeydir *Keydir, newLogFile *LogFile) {
+	defer func() {
+		db.logManager.CompactionFinished()
+	}()
+
+	slog.Info("processing compaction")
+	newKeydirs := make([]*Keydir, 0, len(db.index.keydirs)-len(oldFileIds))
+	for _, kd := range db.index.keydirs {
+		if kd.fileId == newKeydir.fileId {
+			newKeydirs = append(newKeydirs, newKeydir)
+		} else if !slices.Contains(oldFileIds, kd.fileId) {
+			newKeydirs = append(newKeydirs, kd)
+		}
+	}
+	newIndex := &Index{keydirs: newKeydirs}
+
+	newReadFiles := make(map[uint64]*LogFile)
+	for fileId, logfile := range db.reader.files {
+		if fileId == newLogFile.fileId {
+			newReadFiles[fileId] = newLogFile
+		} else if !slices.Contains(oldFileIds, fileId) {
+			newReadFiles[fileId] = logfile
+		}
+	}
+	newReader := &LogReader{
+		files:     newReadFiles,
+		directory: db.reader.directory,
+	}
+
+	oldReader := db.reader
+
+	fmt.Fprintf(os.Stdout, "n files in new reader %v\n", len(newReader.files))
+	db.logLock.Lock()
+	defer db.logLock.Unlock()
+
+	db.index = newIndex
+	db.reader = newReader
+	db.logManager.r = newReader
+	err := os.Rename(
+		db.reader.directory+"/"+newLogFile.CompactionName(),
+		db.reader.directory+"/"+newLogFile.Name())
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error renaming file: %w", err)
+	}
+	go func() {
+		for fileId, logfile := range oldReader.files {
+			logfile.Close()
+			if fileId != newLogFile.fileId {
+				os.Remove(logfile.file.Name())
+			}
+		}
+	}()
 }
