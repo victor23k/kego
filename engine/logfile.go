@@ -250,7 +250,7 @@ func (m *LogFileManager) RunCompaction() error {
 	for i, oldFile := range oldFiles {
 		fileIds[i] = oldFile.fileId
 	}
-	fmt.Fprintf(os.Stdout, "compacting files %v\n", fileIds)
+	slog.Info("compacting files", "fileIds", fileIds)
 	m.c.ScheduleCompaction(&compactionLogFile, oldFiles)
 
 	return nil

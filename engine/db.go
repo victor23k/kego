@@ -143,7 +143,6 @@ func (db *DB) ProcessCompaction(oldFileIds []uint64, newKeydir *Keydir, newLogFi
 
 	oldReader := db.reader
 
-	fmt.Fprintf(os.Stdout, "n files in new reader %v\n", len(newReader.files))
 	db.logLock.Lock()
 	defer db.logLock.Unlock()
 

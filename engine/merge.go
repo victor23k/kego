@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"slices"
 	"strings"
 )
@@ -220,9 +219,10 @@ func merge(segments []Segment, writer func(kd *KeyedDir) error) error {
 
 	// Create a priority queue, put the items in it, and
 	// establish the priority queue (heap) invariants.
-	pq := make(PriorityQueue, len(segments))
+	pq := make(PriorityQueue, 0, len(segments))
 	segmentsMap := make(map[uint64]Segment, len(segments))
-	for i, segment := range segments {
+	i := 0
+	for _, segment := range segments {
 		if len(segment.tuples) == 0 {
 			continue
 		}
@@ -232,16 +232,16 @@ func merge(segments []Segment, writer func(kd *KeyedDir) error) error {
 		segment.tuples = segment.tuples[1:]
 
 		// insert into pq
-		pq[i] = &Item{
+		pq = append(pq, &Item{
 			value:    kd,
 			priority: int(segment.fileId),
 			index:    i,
-		}
+		})
 
 		if len(segment.tuples) > 1 {
-			fmt.Fprintf(os.Stdout, "adding segment: %v (%v)\n", segment.fileId, len(segment.tuples))
 			segmentsMap[segment.fileId] = segment
 		}
+		i += 1
 	}
 	if len(segmentsMap) == 0 {
 		slog.Error("wrote nothing", "segments", len(segments))
@@ -250,7 +250,7 @@ func merge(segments []Segment, writer func(kd *KeyedDir) error) error {
 	heap.Init(&pq)
 
 	var item, next *Item
-	for {
+	for pq.Len() > 0 {
 		// 1. pop smallest key with highest priority
 		item = heap.Pop(&pq).(*Item)
 
@@ -261,14 +261,14 @@ func merge(segments []Segment, writer func(kd *KeyedDir) error) error {
 		poppedIds := make([]uint64, 0, len(segments)) // keys are unique within a segment
 		poppedIds = append(poppedIds, uint64(item.priority))
 
-		next = heap.Pop(&pq).(*Item)
-		for pq.Len() > 0 && item.value.key == next.value.key {
-			poppedIds = append(poppedIds, uint64(next.priority))
-
+		for pq.Len() > 0 {
 			next = heap.Pop(&pq).(*Item)
-		}
-		if item.value.key != next.value.key {
-			heap.Push(&pq, next)
+			if item.value.key != next.value.key {
+				heap.Push(&pq, next)
+				break
+			}
+
+			poppedIds = append(poppedIds, uint64(next.priority))
 		}
 
 		// 4. push from popped segments
