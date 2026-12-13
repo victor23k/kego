@@ -103,7 +103,6 @@ func NewLogFileManager(
 }
 
 func (m *LogFileManager) CompactionFinished() {
-	slog.Info("compaction finished!")
 	m.compactionDone <- true
 }
 
@@ -257,7 +256,7 @@ func (m *LogFileManager) RunCompaction() error {
 }
 
 func (logfile *LogFile) Name() string {
-	return strconv.Itoa(int(logfile.fileId)) + ".data"
+	return LogFileName(logfile.fileId)
 }
 
 func (logfile *LogFile) CompactionName() string {
@@ -328,6 +327,10 @@ func (l *LogFile) Seek(offset int64, whence int) (int64, error) {
 		return n, err
 	}
 	return n, nil
+}
+
+func LogFileName(fileId uint64) string {
+	return strconv.Itoa(int(fileId)) + ".data"
 }
 
 type LogReader struct {

@@ -114,6 +114,7 @@ func (db *DB) Set(key []byte, val []byte) error {
 
 func (db *DB) ProcessCompaction(oldFileIds []uint64, newKeydir *Keydir, newLogFile *LogFile) {
 	defer func() {
+		slog.Info("finished compaction.", "compacted_id", newLogFile.fileId)
 		db.logManager.CompactionFinished()
 	}()
 
@@ -156,10 +157,11 @@ func (db *DB) ProcessCompaction(oldFileIds []uint64, newKeydir *Keydir, newLogFi
 		fmt.Fprintf(os.Stderr, "error renaming file: %w", err)
 	}
 	go func() {
-		for fileId, logfile := range oldReader.files {
-			logfile.Close()
-			if fileId != newLogFile.fileId {
-				os.Remove(logfile.file.Name())
+		oldReader.Close()
+		for _, fileId := range oldFileIds {
+			err = os.Remove(db.reader.directory + "/" + LogFileName(fileId))
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "could not remove file %v. %v\n", fileId, err)
 			}
 		}
 	}()
