@@ -1,3 +1,10 @@
+// The Item and PriorityQueue code in this file is derived from an example
+// published by the Go project (https://go.dev/) and contains modifications.
+//
+// Copyright 2009 The Go Authors.
+// Licensed under the BSD 3-Clause License.
+// See THIRD_PARTY_LICENSES/Go-BSD-3-Clause.txt.
+
 package engine
 
 import (
