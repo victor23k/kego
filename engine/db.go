@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -8,6 +9,15 @@ import (
 	"sync"
 	"sync/atomic"
 )
+
+var KeyNotFound = errors.New("Key not found")
+
+type Engine interface {
+	Get(key []byte) ([]byte, error)
+	Set(key []byte, value []byte) ([]byte, error)
+	Delete(key []byte) error
+	Close() error
+}
 
 type DB struct {
 	nextFileId atomic.Uint64
@@ -69,7 +79,7 @@ func NewDB(dirName string) *DB {
 		slog.Info("starting compaction watcher")
 		for c := range db.completedCompactions {
 			slog.Info("compaction completed")
-			db.ProcessCompaction(c.oldFileIds, c.newKeydir, c.newFile)
+			db.processCompaction(c.oldFileIds, c.newKeydir, c.newFile)
 		}
 	}()
 
@@ -87,6 +97,10 @@ func (db *DB) Get(key []byte) ([]byte, error) {
 	record, err := db.reader.Fetch(&dir)
 	if err != nil {
 		return nil, fmt.Errorf("error retrieving key: %w", err)
+	}
+
+	if record.tombstone {
+		return nil, nil
 	}
 
 	return record.val, nil
@@ -112,7 +126,27 @@ func (db *DB) Set(key []byte, val []byte) error {
 	return nil
 }
 
-func (db *DB) ProcessCompaction(oldFileIds []uint64, newKeydir *Keydir, newLogFile *LogFile) {
+func (db *DB) Delete(key []byte) error {
+	db.logLock.Lock()
+	defer db.logLock.Unlock()
+
+	_, ok := db.index.Get(key)
+	if !ok {
+		return KeyNotFound
+	}
+
+	record := NewTombstoneRecord(key)
+	dir, err := db.logManager.Append(*record)
+	if err != nil {
+		return fmt.Errorf("error deleting key: %w", err)
+	}
+
+	db.index.Set(key, *dir)
+
+	return nil
+}
+
+func (db *DB) processCompaction(oldFileIds []uint64, newKeydir *Keydir, newLogFile *LogFile) {
 	defer func() {
 		slog.Info("finished compaction.", "compacted_id", newLogFile.fileId)
 		db.logManager.CompactionFinished()
@@ -154,7 +188,7 @@ func (db *DB) ProcessCompaction(oldFileIds []uint64, newKeydir *Keydir, newLogFi
 		db.reader.directory+"/"+newLogFile.CompactionName(),
 		db.reader.directory+"/"+newLogFile.Name())
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "error renaming file: %w", err)
+		fmt.Fprintf(os.Stderr, "error renaming file: %v", err)
 	}
 	go func() {
 		oldReader.Close()

@@ -31,6 +31,29 @@ func TestGetSet(t *testing.T) {
 	}
 }
 
+func TestDelete(t *testing.T) {
+	db := initDB(t)
+
+	err := db.Set([]byte("name"), []byte("Alice"))
+	if err != nil {
+		t.Error(err)
+	}
+
+	err = db.Delete([]byte("name"))
+	if err != nil {
+		t.Error(err)
+	}
+
+	val, err := db.Get([]byte("name"))
+	if err != nil {
+		t.Error(err)
+	}
+
+	if val != nil {
+		t.Error("incorrect value: expected name key to be deleted, got", val)
+	}
+}
+
 func TestRecover(t *testing.T) {
 	db := initDB(t)
 	defer db.Close()

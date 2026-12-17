@@ -68,8 +68,6 @@ func (c *CompactionManager) compactAndMergeSegments(task CompactionTask) {
 		segments[i] = <-segmentChan
 	}
 
-	// slog.Info("inner compact-merge task", "segments", fmt.Sprintf("%v", segments))
-
 	newKeydir := NewKeydir(task.newFile.fileId)
 
 	merge(segments, func(kd *KeyedDir) error {

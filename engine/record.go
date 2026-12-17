@@ -21,20 +21,33 @@ const (
 //	[crc32:4B][timestamp:8B][key_len:4B][val_len:4B][key:NB][val:MB]
 //
 // where N = key_len, M = val_len
+//
+// A tombstone Record is represented with a zero val_len.
 type Record struct {
 	key       []byte
 	val       []byte
 	timestamp int64
+	tombstone bool
 }
 
 func NewRecord(key []byte, val []byte) *Record {
-	return &Record{key, val, time.Now().UnixMilli()}
+	return &Record{key, val, time.Now().UnixMilli(), false}
+}
+
+func NewTombstoneRecord(key []byte) *Record {
+	return &Record{key: key, timestamp: time.Now().UnixMilli(), tombstone: true}
 }
 
 // MarshalBinary implements the [encoding.BinaryMarshaler] interface
 func (rec *Record) MarshalBinary() ([]byte, error) {
 	var err error
-	rec_len := crcLen + timestampLen + keyLenLen + valLenLen + len(rec.key) + len(rec.val)
+
+	rec_len := crcLen + timestampLen + keyLenLen + valLenLen + len(rec.key)
+
+	if !rec.tombstone {
+		rec_len += len(rec.val)
+	}
+
 	buf := make([]byte, 0, rec_len)
 	buf = append(buf, 0, 0, 0, 0)
 
@@ -45,10 +58,16 @@ func (rec *Record) MarshalBinary() ([]byte, error) {
 	}
 
 	buf = binary.LittleEndian.AppendUint32(buf, uint32(len(rec.key)))
-	buf = binary.LittleEndian.AppendUint32(buf, uint32(len(rec.val)))
+	if rec.tombstone {
+		buf = binary.LittleEndian.AppendUint32(buf, 0)
+	} else {
+		buf = binary.LittleEndian.AppendUint32(buf, uint32(len(rec.val)))
+	}
 
 	buf = append(buf, rec.key...)
-	buf = append(buf, rec.val...)
+	if !rec.tombstone {
+		buf = append(buf, rec.val...)
+	}
 
 	checksum := crc32.ChecksumIEEE(buf[crcLen:])
 	binary.LittleEndian.PutUint32(buf[0:crcLen], checksum)
@@ -78,8 +97,14 @@ func (rec *Record) UnmarshalBinary(data []byte) error {
 
 	rec.key = make([]byte, keyLen)
 	copy(rec.key, data[20:])
-	rec.val = make([]byte, valLen)
-	copy(rec.val, data[20+keyLen:])
+
+	if valLen > 0 {
+		rec.val = make([]byte, valLen)
+		copy(rec.val, data[20+keyLen:])
+		rec.tombstone = false
+	} else {
+		rec.tombstone = true
+	}
 
 	return nil
 }

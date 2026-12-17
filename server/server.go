@@ -44,7 +44,7 @@ func handleConnection(conn net.Conn, db *engine.DB) {
 			return
 		}
 
-		slog.Debug("received: ", message)
+		slog.Debug("message received", "msg", message)
 
 		msg := message.([]interface{})
 		var response string
@@ -81,6 +81,16 @@ func handleConnection(conn net.Conn, db *engine.DB) {
 			} else {
 				response = fmt.Sprintf("$%v\r\n%v\r\n", len(val), string(val))
 			}
+		case "DEL":
+			deletedKeys := 0
+			for i := 1; i < len(msg); i++ {
+				key := msg[i].(string)
+				err := db.Delete([]byte(key))
+				if err == nil {
+					deletedKeys += 1
+				}
+			}
+			response = fmt.Sprintf(":%v\r\n", deletedKeys)
 		default:
 			response = "+OK\r\n"
 		}
